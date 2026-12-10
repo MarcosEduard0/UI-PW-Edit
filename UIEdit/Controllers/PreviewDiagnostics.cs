@@ -14,9 +14,7 @@ namespace UIEdit.Controllers {
             var result = new List<PreviewDiagnostic>();
             XDocument xml;
             try {
-                using (var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings {
-                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null
-                })) {
+                using (var reader = PreviewXml.CreateReader(text)) {
                     xml = XDocument.Load(reader, LoadOptions.SetLineInfo);
                 }
             } catch (XmlException error) {

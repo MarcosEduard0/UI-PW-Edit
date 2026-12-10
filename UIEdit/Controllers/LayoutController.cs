@@ -17,9 +17,7 @@ namespace UIEdit.Controllers {
         public Exception Parse(string text, string path) {
             try {
                 var xmlDoc = new XmlDocument { XmlResolver = null };
-                using (var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings {
-                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null
-                })) {
+                using (var reader = PreviewXml.CreateReader(text)) {
                     xmlDoc.Load(reader);
                 }
                 Dialog = new UIDialog {

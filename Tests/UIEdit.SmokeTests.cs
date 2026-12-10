@@ -52,6 +52,7 @@ internal static class SmokeTests {
             Check(Editor.IsReadOnly, "Empty editor is read-only");
             ThemeTests();
             LabelSizingTests();
+            XmlAmpersandTests();
             DiagnosticsTests();
             IgnoredGfxTests();
             EditingTests();
@@ -151,6 +152,65 @@ internal static class SmokeTests {
         var clip = VisualTreeHelper.GetClip(element);
         if (clip != null) bounds.Intersect(clip.Bounds);
         return bounds;
+    }
+
+    private static void XmlAmpersandTests() {
+        var surfaces = Path.Combine(_root, "surfaces");
+        var imageFolder = Path.Combine(surfaces, "系统", "跨服匹配系统&活动");
+        Directory.CreateDirectory(imageFolder);
+        var imagePath = Path.Combine(imageFolder, "sample.png");
+        WritePng(imagePath);
+        var text = "<DIALOG Name='Win & Preview' Width=\"320\" Height=\"200\">\n" +
+            "<IMAGEPICTURE Name='Image' Width='32' Height='32'><Resource><FreeImage FileName='系统\\跨服匹配系统&活动\\sample.png'/></Resource></IMAGEPICTURE>\n" +
+            "<LABEL Name='Caption'><Text String=\"HP & MP &amp; &lt; &gt; &quot; &apos; &#38; &#x26; &amp;amp;\" FontSize='12' Color='255,255,255,255'/></LABEL>\n</DIALOG>";
+        var source = new SourceFile { FileName = Path.Combine(_root, "ampersands.xml"), ProjectPath = _root };
+        File.WriteAllText(source.FileName, text, Encoding.Unicode);
+        var before = File.ReadAllBytes(source.FileName);
+        var project = new ProjectController();
+        var editorText = project.GetSourceFileContent(source);
+        Check(editorText == text, "Editor retains original raw ampersands and existing XML entities");
+        var layout = new LayoutController();
+        var error = layout.Parse(editorText, surfaces);
+        if (error != null) throw error;
+        Check(layout.Dialog.Name == "Win & Preview" && layout.Dialog.ImagePictures.Single().FileName == imagePath,
+            "Preview resolves literal ampersands in double- and single-quoted attributes");
+        Check(layout.Dialog.Labels.Single().Text == "HP & MP & < > \" ' & & &amp;",
+            "Existing named and numeric entities keep their original XML meaning");
+        Check(PreviewDiagnostics.Inspect(editorText, surfaces, source.ShortFileName).Count == 0,
+            "Diagnostics finds an image inside a real folder containing an ampersand");
+        var canvas = new Canvas { Width = 320, Height = 200 };
+        layout.RefreshLayout(canvas);
+        var renderedImage = canvas.Children.OfType<Image>().Single(image => (string)image.ToolTip == "Image");
+        Check(renderedImage.Source is BitmapSource && ((BitmapSource)renderedImage.Source).PixelWidth == 32,
+            "Preview loads image pixels from an ampersand-containing path");
+        Check(before.SequenceEqual(File.ReadAllBytes(source.FileName)), "Preview parsing does not rewrite the source XML");
+        var editedText = editorText.Replace("320", "321");
+        project.SaveSourceFileContent(source, editedText);
+        Check(File.ReadAllText(source.FileName) == editedText,
+            "Saving an unrelated edit preserves raw ampersands and existing entities");
+
+        var folderXml = "<DIALOG Name='Folder' Width='112' Height='76'><CTRLFOLDER Name='Info' DialogFile='other.xml'>" +
+            "<ButtonInfo ButtonFoldImg='version02\\系统\\跨服匹配系统&活动\\normal.tga'/></CTRLFOLDER></DIALOG>";
+        Check(layout.Parse(folderXml, surfaces) == null && PreviewDiagnostics.Inspect(folderXml, surfaces, "folder.xml").Count == 0,
+            "Raw ampersands in CTRLFOLDER image attributes no longer break XML reading");
+        var malformed = "<DIALOG Name='A & B'>\n<LABEL Name='Wrong'></DIALOG>";
+        var diagnostics = PreviewDiagnostics.Inspect(malformed, surfaces, "invalid.xml");
+        Check(diagnostics.Count == 1 && diagnostics[0].Line == 2 && diagnostics[0].Message.StartsWith("XML inválido:"),
+            "Structural XML errors are still reported on the original line");
+        Check(PreviewDiagnostics.Inspect("<DIALOG Name='&unknown;'/>", surfaces, "unknown.xml").Single().Message.StartsWith("XML inválido:"),
+            "Undeclared entity references remain XML errors");
+        Check(PreviewDiagnostics.Inspect("<DIALOG Name='&#0;'/>", surfaces, "invalid-char.xml").Single().Message.StartsWith("XML inválido:"),
+            "Invalid numeric XML character references remain errors");
+
+        var metadataXml = "<DIALOG Name='A & B'><!-- \"raw & comment\" --><?tool value='raw & data'?><![CDATA[\"raw & text\"]]></DIALOG>";
+        var factory = typeof(Core).Assembly.GetType("UIEdit.Utils.PreviewXml").GetMethod("CreateReader");
+        using (var reader = (System.Xml.XmlReader)factory.Invoke(null, new object[] { metadataXml })) {
+            var document = System.Xml.Linq.XDocument.Load(reader);
+            Check(document.Root.Nodes().OfType<System.Xml.Linq.XComment>().Single().Value == " \"raw & comment\" "
+                && document.Root.Nodes().OfType<System.Xml.Linq.XProcessingInstruction>().Single().Data == "value='raw & data'"
+                && document.Root.Nodes().OfType<System.Xml.Linq.XCData>().Single().Value == "\"raw & text\"",
+                "Comments, processing instructions and CDATA are left intact");
+        }
     }
 
     private static string ResourceXml(string resource) {

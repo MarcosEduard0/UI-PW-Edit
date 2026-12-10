@@ -121,6 +121,7 @@
     <Compile Include="Models\OpenDocument.cs" />
     <Compile Include="Models\PreviewDiagnostic.cs" />
     <Compile Include="Utils\EditorPreferences.cs" />
+    <Compile Include="Utils\PreviewXml.cs" />
     <Compile Include="Windows\PathToImageSourceConverter.cs" />
     <Page Include="Windows\DictDataTemplates.xaml">
       <SubType>Designer</SubType>
