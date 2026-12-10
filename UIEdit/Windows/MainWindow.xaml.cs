@@ -26,6 +26,7 @@ namespace UIEdit.Windows {
 
         private OpenDocument _activeDocument;
         private bool _switchingDocument;
+        private bool _updatingTabs;
         private bool _syncingList;
         private bool _initialized;
         private bool _fitPreview;
@@ -54,6 +55,7 @@ namespace UIEdit.Windows {
             DocumentTabs.ItemsSource = OpenDocuments;
             ConsoleList.ItemsSource = Diagnostics;
             LbDialogs.SelectionChanged += LbDialogsOnSelectionChanged;
+            LbDialogs.MouseDoubleClick += LbDialogsOnMouseDoubleClick;
             TeFile.TextChanged += TeFileOnTextChanged;
             TeFile.TextArea.Caret.PositionChanged += delegate { UpdateStatus(); };
             TxtSearch.TextChanged += TxtSearchOnTextChanged;
@@ -121,9 +123,19 @@ namespace UIEdit.Windows {
                 try {
                     document = new OpenDocument(file, ProjectController.GetSourceFileContent(file));
                     document.PropertyChanged += DocumentOnPropertyChanged;
-                    OpenDocuments.Add(document);
+                    var previousPreview = OpenDocuments.FirstOrDefault(item => item.IsPreview && !item.IsDirty);
+                    _updatingTabs = true;
+                    try {
+                        if (previousPreview == null) OpenDocuments.Add(document);
+                        else {
+                            previousPreview.PropertyChanged -= DocumentOnPropertyChanged;
+                            OpenDocuments[OpenDocuments.IndexOf(previousPreview)] = document;
+                        }
+                        DocumentTabs.SelectedItem = document;
+                    } finally { _updatingTabs = false; }
                 } catch (Exception error) {
                     ShowOperationError("Não foi possível abrir " + file.ShortFileName, error);
+                    RefreshFileList();
                     return;
                 }
             }
@@ -132,8 +144,26 @@ namespace UIEdit.Windows {
         }
 
         private void DocumentTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs e) {
-            if (!_initialized || e.Source != DocumentTabs) return;
+            if (!_initialized || _updatingTabs || e.Source != DocumentTabs) return;
             ActivateDocument(DocumentTabs.SelectedItem as OpenDocument);
+        }
+
+        private void LbDialogsOnMouseDoubleClick(object sender, MouseButtonEventArgs e) {
+            if (e.ChangedButton != MouseButton.Left) return;
+            var container = ItemsControl.ContainerFromElement(LbDialogs, e.OriginalSource as DependencyObject) as ListBoxItem;
+            if (container == null) return;
+            var file = container.Content as SourceFile;
+            if (file == null) return;
+            var document = OpenDocuments.FirstOrDefault(item => string.Equals(item.SourceFile.FileName, file.FileName, StringComparison.OrdinalIgnoreCase));
+            if (document != null) document.KeepOpen();
+        }
+
+        private void DocumentTabs_OnMouseDoubleClick(object sender, MouseButtonEventArgs e) {
+            if (e.ChangedButton != MouseButton.Left) return;
+            var container = ItemsControl.ContainerFromElement(DocumentTabs, e.OriginalSource as DependencyObject) as TabItem;
+            if (container == null) return;
+            var document = container.Content as OpenDocument;
+            if (document != null) document.KeepOpen();
         }
 
         private void ActivateDocument(OpenDocument document) {
@@ -161,6 +191,11 @@ namespace UIEdit.Windows {
             } finally { _switchingDocument = false; }
             UpdateActions();
             RefreshPreview();
+            if (document != null) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate {
+                if (DocumentTabs.SelectedItem != document) return;
+                var tab = DocumentTabs.ItemContainerGenerator.ContainerFromItem(document) as FrameworkElement;
+                if (tab != null) tab.BringIntoView();
+            }));
         }
 
         private void TeFileOnTextChanged(object sender, EventArgs e) {
@@ -172,7 +207,7 @@ namespace UIEdit.Windows {
         }
 
         private void DocumentOnPropertyChanged(object sender, PropertyChangedEventArgs e) {
-            if (e.PropertyName == "IsDirty") UpdateActions();
+            if (e.PropertyName == "IsDirty" || e.PropertyName == "IsPreview") UpdateActions();
         }
 
         private void UpdateActions() {
@@ -180,7 +215,7 @@ namespace UIEdit.Windows {
             BtnCommit.IsEnabled = dirty;
             BtnCancel.IsEnabled = dirty;
             BtnSaveAll.IsEnabled = OpenDocuments.Any(document => document.IsDirty);
-            BtnCloseTab.IsEnabled = _activeDocument != null;
+            BtnCloseTabs.IsEnabled = OpenDocuments.Count > 0;
             Title = (_activeDocument == null ? "" : _activeDocument.Title + " — ") + "UI Edit — Perfect World";
             UpdateStatus();
         }
@@ -193,7 +228,8 @@ namespace UIEdit.Windows {
         }
 
         private bool SaveDocument(OpenDocument document) {
-            if (document == null || !document.IsDirty) return true;
+            if (document == null) return true;
+            if (!document.IsDirty) { document.KeepOpen(); return true; }
             try {
                 ProjectController.SaveSourceFileContent(document.SourceFile, document.Document.Text);
                 document.MarkSaved();
@@ -234,7 +270,24 @@ namespace UIEdit.Windows {
             UpdateActions();
         }
 
-        private void BtnCloseTab_OnClick(object sender, RoutedEventArgs e) { CloseDocument(_activeDocument); }
+        private bool CloseAllDocuments() {
+            var dirtyCount = OpenDocuments.Count(document => document.IsDirty);
+            if (dirtyCount > 0) {
+                var result = ConfirmUnsavedChanges(string.Format("Há {0} arquivo(s) com alterações não salvas.\n\nSalvar todos antes de fechar as abas?\nSim: salvar. Não: descartar. Cancelar: manter as abas abertas.", dirtyCount), "Fechar abas");
+                if (result == MessageBoxResult.Cancel || (result == MessageBoxResult.Yes && !SaveAllDocuments())) return false;
+            }
+            _updatingTabs = true;
+            try {
+                foreach (var document in OpenDocuments) document.PropertyChanged -= DocumentOnPropertyChanged;
+                OpenDocuments.Clear();
+                DocumentTabs.SelectedItem = null;
+            } finally { _updatingTabs = false; }
+            ActivateDocument(null);
+            UpdateActions();
+            return true;
+        }
+
+        private void BtnCloseTabs_OnClick(object sender, RoutedEventArgs e) { CloseAllDocuments(); }
         private void CloseDocument_OnClick(object sender, RoutedEventArgs e) {
             e.Handled = true;
             CloseDocument(((Button)sender).Tag as OpenDocument);
@@ -312,7 +365,10 @@ namespace UIEdit.Windows {
             TeFile.Focus();
         }
 
-        private void RefreshPreview_OnClick(object sender, RoutedEventArgs e) { RefreshPreview(); }
+        private void RefreshPreview_OnClick(object sender, RoutedEventArgs e) {
+            Core.ClearImageCache();
+            RefreshPreview();
+        }
 
         private void SetZoom(double scale) {
             scale = Math.Max(0.1, Math.Min(4, scale));

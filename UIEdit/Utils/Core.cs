@@ -81,6 +81,10 @@ namespace UIEdit.Utils {
             }
         }
 
+        public static bool IsIgnoredPreviewResource(string fileName) {
+            return fileName != null && fileName.EndsWith(".gfx", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string GetPreviewImagePath(string fileName) {
             if (File.Exists(fileName)) return fileName;
             var extension = Path.GetExtension(fileName);
@@ -93,6 +97,7 @@ namespace UIEdit.Utils {
         }
 
         public static ImageSource GetImageSourceFromFileName(string fileName) {
+            if (IsIgnoredPreviewResource(fileName)) return null;
             if (string.IsNullOrEmpty(fileName)) return new BitmapImage();
             return LoadImage(fileName) ?? ErrorImage();
         }
@@ -169,6 +174,7 @@ namespace UIEdit.Utils {
         }
 
         public static ImageSource TrueStretchImage(string fileName, double targetWidth, double targetHeight) {
+            if (IsIgnoredPreviewResource(fileName)) return null;
             if (string.IsNullOrEmpty(fileName)) return new BitmapImage();
             if (targetWidth == 0 || targetHeight == 0) return new BitmapImage();
             var loadedImage = LoadImage(fileName);

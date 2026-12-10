@@ -50,8 +50,8 @@
                         <Button x:Name="BtnSaveAll" Click="BtnSaveAll_OnClick" Style="{StaticResource ActionButton}" IsEnabled="False" ToolTip="Salvar todos os arquivos alterados (Ctrl+Shift+S)" Margin="0,0,5,0">
                             <StackPanel><TextBlock Text="&#xE792;" FontFamily="Segoe MDL2 Assets" FontSize="17" HorizontalAlignment="Center"/><TextBlock Text="Salvar todos" Margin="0,4,0,0"/></StackPanel>
                         </Button>
-                        <Button x:Name="BtnCloseTab" Click="BtnCloseTab_OnClick" IsEnabled="False" ToolTip="Fechar aba atual (Ctrl+W)">
-                            <StackPanel><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="17" HorizontalAlignment="Center"/><TextBlock Text="Fechar aba" Margin="0,4,0,0"/></StackPanel>
+                        <Button x:Name="BtnCloseTabs" Click="BtnCloseTabs_OnClick" IsEnabled="False" ToolTip="Fechar todas as abas">
+                            <StackPanel><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="17" HorizontalAlignment="Center"/><TextBlock Text="Fechar abas" Margin="0,4,0,0"/></StackPanel>
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -89,20 +89,27 @@
             </Border>
             <GridSplitter x:Name="SidebarSplitter" Grid.Column="2" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
             <Grid Grid.Column="3">
-                <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
-                <TabControl x:Name="DocumentTabs" SelectionChanged="DocumentTabs_OnSelectionChanged" BorderThickness="0" Background="{DynamicResource PanelBrush}">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="38"/><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
+                <TabControl x:Name="DocumentTabs" SelectionChanged="DocumentTabs_OnSelectionChanged" MouseDoubleClick="DocumentTabs_OnMouseDoubleClick" BorderThickness="0" Background="{DynamicResource PanelBrush}">
                     <TabControl.Template>
                         <ControlTemplate TargetType="TabControl">
-                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Background="{DynamicResource PanelBrush}" CanContentScroll="False">
-                                <ItemsPresenter/>
+                            <ScrollViewer x:Name="TabHeaderScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Background="{DynamicResource PanelBrush}" CanContentScroll="False">
+                                <StackPanel IsItemsHost="True" Orientation="Horizontal" VerticalAlignment="Top"/>
                             </ScrollViewer>
                         </ControlTemplate>
                     </TabControl.Template>
-                    <TabControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" IsItemsHost="True"/></ItemsPanelTemplate></TabControl.ItemsPanel>
                     <TabControl.ItemTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal" ToolTip="{Binding SourceFile.FileName}">
-                                <TextBlock Text="{Binding Title}" MaxWidth="210" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Title}" MaxWidth="210" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsPreview}" Value="True"><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <Button Content="×" Tag="{Binding}" Click="CloseDocument_OnClick" Padding="4,0" Margin="8,0,0,0" Background="Transparent" BorderThickness="0" ToolTip="Fechar arquivo"/>
                             </StackPanel>
                         </DataTemplate>

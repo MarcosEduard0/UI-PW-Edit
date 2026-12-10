@@ -26,6 +26,7 @@ namespace UIEdit.Controllers {
             }
 
             var resources = xml.Descendants().Where(node => node.Attribute("FileName") != null
+                && !Core.IsIgnoredPreviewResource(node.Attribute("FileName").Value)
                 && node.Ancestors().Any(parent => parent.Name.LocalName == "Resource")).ToList();
             if (resources.Count > 0 && string.IsNullOrWhiteSpace(surfacesPath)) {
                 result.Add(new PreviewDiagnostic { Severity = "Aviso", File = file,

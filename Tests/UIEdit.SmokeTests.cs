@@ -27,6 +27,7 @@ internal static class SmokeTests {
     private static MainWindow _window;
     private static MessageBoxResult _confirmation = MessageBoxResult.Cancel;
     private static int _errorCount;
+    private static int _confirmationCount;
     private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [STAThread]
@@ -38,8 +39,13 @@ internal static class SmokeTests {
             var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.InitializeComponent();
             _window = new MainWindow();
+            _window.ShowActivated = false;
+            _window.ShowInTaskbar = false;
+            _window.Left = -32000;
+            _window.Top = -32000;
+            _window.Show(); // Off-screen HWND lets WPF propagate layout/scroll changes normally.
             typeof(MainWindow).GetProperty("ConfirmChanges", PrivateInstance).SetValue(_window,
-                new Func<string, string, MessageBoxResult>(delegate { return _confirmation; }), null);
+                new Func<string, string, MessageBoxResult>(delegate { _confirmationCount++; return _confirmation; }), null);
             typeof(MainWindow).GetProperty("ReportOperationError", PrivateInstance).SetValue(_window,
                 new Action<string, Exception>(delegate { _errorCount++; }), null);
             Check(!Button("BtnCommit").IsEnabled && !Button("BtnCancel").IsEnabled && !Button("BtnSaveAll").IsEnabled, "Startup actions disabled");
@@ -47,8 +53,11 @@ internal static class SmokeTests {
             ThemeTests();
             LabelSizingTests();
             DiagnosticsTests();
+            IgnoredGfxTests();
             EditingTests();
+            PreviewTabsTests();
             SidebarAndZoomTests();
+            TabOverflowTests();
             Capture("dark.png", true, 1440, 860);
             Capture("light.png", false, 1440, 860);
             Capture("compact.png", true, 1020, 640);
@@ -57,6 +66,7 @@ internal static class SmokeTests {
             Capture("dark-editing-errors.png", true, 1440, 860);
             Click("BtnCancel");
             CloseTests();
+            CloseAllTabsTests();
             Console.WriteLine("PASS: " + _passed + " checks. Screenshots: " + _root);
             // Do not close the window: closing persists user preferences in LocalAppData.
             return 0;
@@ -83,11 +93,11 @@ internal static class SmokeTests {
     }
     private static string BrushColor(string key) { return ((SolidColorBrush)Application.Current.Resources[key]).Color.ToString(); }
     private static void Layout(double width, double height) {
-        var root = (FrameworkElement)_window.Content;
-        root.Measure(new Size(width, height));
-        root.Arrange(new Rect(0, 0, width, height));
-        root.UpdateLayout();
-        _window.Dispatcher.Invoke(DispatcherPriority.Render, new Action(delegate { }));
+        _window.Width = width;
+        _window.Height = height;
+        _window.UpdateLayout();
+        _window.Dispatcher.Invoke(DispatcherPriority.ContextIdle, new Action(delegate { }));
+        _window.UpdateLayout();
     }
 
     private static void ThemeTests() {
@@ -279,6 +289,42 @@ internal static class SmokeTests {
         Check(errorMessage != null && !File.Exists(Path.ChangeExtension(broken, ".png")), "Invalid TGA reports errors without writing files");
     }
 
+    private static void IgnoredGfxTests() {
+        var surfaces = Path.Combine(_root, "surfaces");
+        var gfxPath = Path.Combine(surfaces, "ignored.GfX");
+        File.WriteAllText(gfxPath, "Effect data, not a bitmap.");
+        var gfxXml = "<DIALOG Name=\"GfxTest\" Width=\"320\" Height=\"200\">" +
+            "<IMAGEPICTURE Name=\"Effect\" Width=\"16\" Height=\"16\"><Resource><Gfx FileName=\"ignored.GfX\"/></Resource></IMAGEPICTURE>" +
+            "<LABEL Name=\"Caption\"><Text String=\"Visible text\" FontSize=\"12\" Color=\"255,255,255,255\"/></LABEL></DIALOG>";
+        Check(PreviewDiagnostics.Inspect(gfxXml, null, "gfx.xml").Count == 0,
+            "GFX-only resources produce no surfaces-path warning");
+        var missingGfxXml = gfxXml.Replace("ignored.GfX", "missing.gfx");
+        Check(PreviewDiagnostics.Inspect(missingGfxXml, surfaces, "gfx.xml").Count == 0,
+            "Missing GFX resources are silently ignored");
+        var mixedXml = gfxXml.Replace("</DIALOG>",
+            "<IMAGEPICTURE Name=\"MissingTexture\"><Resource><FreeImage FileName=\"missing-texture.tga\"/></Resource></IMAGEPICTURE></DIALOG>");
+        var diagnostics = PreviewDiagnostics.Inspect(mixedXml, surfaces, "gfx.xml");
+        Check(diagnostics.Count == 1 && diagnostics[0].ResourcePath.EndsWith("missing-texture.tga", StringComparison.Ordinal),
+            "Real missing texture errors remain visible alongside ignored GFX");
+        var failures = new List<string>();
+        Action<string, string> handler = delegate(string path, string message) { failures.Add(path); };
+        Core.ImageLoadFailed += handler;
+        try {
+            Check(Core.GetImageSourceFromFileName(gfxPath) == null && Core.TrueStretchImage(gfxPath, 32, 32) == null
+                && Core.GetImageSourceFromFileName(Path.Combine(surfaces, "missing.gfx")) == null,
+                "GFX images and frames are skipped without error placeholders");
+            var layout = new LayoutController();
+            var error = layout.Parse(gfxXml, surfaces);
+            if (error != null) throw error;
+            var canvas = new Canvas { Width = 320, Height = 200 };
+            layout.RefreshLayout(canvas);
+            Check(canvas.Children.OfType<Image>().Single(image => (string)image.ToolTip == "Effect").Source == null
+                && canvas.Children.OfType<TextBlock>().Any(text => text.Text == "Visible text"),
+                "Preview omits the GFX and continues rendering the other controls");
+            Check(failures.Count == 0, "Ignored GFX never raises image-loading errors");
+        } finally { Core.ImageLoadFailed -= handler; }
+    }
+
     private static void EditingTests() {
         var interfaces = Path.Combine(_root, "interfaces");
         var nested = Path.Combine(interfaces, "subfolder");
@@ -344,6 +390,133 @@ internal static class SmokeTests {
         Click("BtnCancel");
     }
 
+    private static SourceFile NewTabFixture(string name) {
+        var folder = Path.Combine(_root, "interfaces", "tab-tests");
+        Directory.CreateDirectory(folder);
+        var file = new SourceFile { FileName = Path.Combine(folder, name), ProjectPath = _window.ProjectController.InterfacesPath };
+        File.WriteAllText(file.FileName, "<DIALOG Name=\"TabTest\" Width=\"320\" Height=\"200\"/>", new UTF8Encoding(false));
+        _window.ProjectController.Files.Add(file);
+        Call("RefreshFileList");
+        return file;
+    }
+
+    private static OpenDocument SelectFile(SourceFile file) {
+        Files.SelectedItem = file;
+        return (OpenDocument)Tabs.SelectedItem;
+    }
+
+    private static void PreviewTabsTests() {
+        var originalDocuments = _window.OpenDocuments.ToList();
+        Named<TextBox>("TxtSearch").Text = "";
+        var first = NewTabFixture("preview-a.xml");
+        var second = NewTabFixture("preview-b.xml");
+        var third = NewTabFixture("preview-c.xml");
+        var preview = SelectFile(first);
+        Check(preview.IsPreview && !preview.IsDirty && _window.OpenDocuments.Count == originalDocuments.Count + 1,
+            "Opening a clean file adds one temporary preview tab");
+        preview = SelectFile(second);
+        Check(preview.SourceFile == second && preview.IsPreview && !_window.OpenDocuments.Any(document => document.SourceFile == first)
+            && _window.OpenDocuments.Count == originalDocuments.Count + 1, "Browsing replaces the previous preview instead of accumulating tabs");
+        Tabs.SelectedItem = originalDocuments[0];
+        Check(ReferenceEquals(SelectFile(second), preview) && _window.OpenDocuments.Count == originalDocuments.Count + 1,
+            "Revisiting an open file reuses its existing tab");
+
+        var absent = new SourceFile { FileName = Path.Combine(_root, "interfaces", "missing-tab.xml"), ProjectPath = _window.ProjectController.InterfacesPath };
+        _window.ProjectController.Files.Add(absent);
+        Call("RefreshFileList");
+        var previousText = Editor.Text;
+        SelectFile(absent);
+        Check(Tabs.SelectedItem == preview && Editor.Text == previousText && _window.OpenDocuments.Contains(preview),
+            "Failure to open another file preserves the current preview and editor text");
+        var originalBytes = File.ReadAllBytes(second.FileName);
+        Call("SaveDocument", preview);
+        Check(!preview.IsPreview && originalBytes.SequenceEqual(File.ReadAllBytes(second.FileName)),
+            "Saving an unchanged preview keeps the tab without rewriting the file");
+        var edited = SelectFile(third);
+        edited.Document.Insert(edited.Document.TextLength, "\n<!-- edited -->");
+        Check(!edited.IsPreview && edited.IsDirty, "The first edit makes a preview tab permanent");
+        edited.Document.UndoStack.Undo();
+        Check(!edited.IsPreview && !edited.IsDirty, "Undo to clean content does not turn an edited tab back into a preview");
+        edited.Document.Insert(edited.Document.TextLength, "\n<!-- cancel -->");
+        Click("BtnCancel");
+        Check(!edited.IsPreview && !edited.IsDirty, "Cancel restores text while keeping an edited tab open");
+        var lastPreview = SelectFile(first);
+        Check(lastPreview.IsPreview && _window.OpenDocuments.Count(document => document.IsPreview) == 1
+            && _window.OpenDocuments.Contains(preview) && _window.OpenDocuments.Contains(edited),
+            "A new preview preserves previously saved or edited tabs");
+        Layout(1440, 860);
+        var container = (TabItem)Tabs.ItemContainerGenerator.ContainerFromItem(lastPreview);
+        Check(VisualChildren<TextBlock>(container).Any(text => text.Text == lastPreview.Title && text.FontStyle == FontStyles.Italic),
+            "Temporary preview tabs are displayed in italics");
+        Capture("preview-tab.png", true, 1440, 860);
+        var mouse = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+            Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = container };
+        Call("DocumentTabs_OnMouseDoubleClick", Tabs, mouse);
+        Check(!lastPreview.IsPreview, "Double clicking a tab keeps it open without editing");
+        var listFile = NewTabFixture("preview-list.xml");
+        var listPreview = SelectFile(listFile);
+        var replacement = new SourceFile { FileName = listFile.FileName, ProjectPath = listFile.ProjectPath };
+        _window.ProjectController.Files[_window.ProjectController.Files.IndexOf(listFile)] = replacement;
+        Call("RefreshFileList");
+        Files.ScrollIntoView(replacement);
+        Layout(1440, 860);
+        var listContainer = (ListBoxItem)Files.ItemContainerGenerator.ContainerFromItem(replacement);
+        var listMouse = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+            Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = listContainer };
+        Call("LbDialogsOnMouseDoubleClick", Files, listMouse);
+        Check(!listPreview.IsPreview && !listPreview.IsDirty, "Double clicking a file keeps its preview even after refreshing the source list");
+        foreach (var document in _window.OpenDocuments.Except(originalDocuments).ToList()) Call("CloseDocument", document);
+        foreach (var file in new[] { first, second, third, absent, replacement }) _window.ProjectController.Files.Remove(file);
+        Tabs.SelectedItem = originalDocuments[0];
+        Named<TextBox>("TxtSearch").Text = "DIALOG.XML";
+    }
+
+    private static System.Collections.Generic.IEnumerable<T> VisualChildren<T>(DependencyObject parent) where T : DependencyObject {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++) {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T) yield return (T)child;
+            foreach (var descendant in VisualChildren<T>(child)) yield return descendant;
+        }
+    }
+
+    private static Rect BoundsIn(FrameworkElement child, Visual parent) {
+        return child.TransformToAncestor(parent).TransformBounds(new Rect(0, 0, child.ActualWidth, child.ActualHeight));
+    }
+
+    private static void TabOverflowTests() {
+        var originalDocuments = _window.OpenDocuments.ToList();
+        var files = new List<SourceFile>();
+        Named<TextBox>("TxtSearch").Text = "";
+        for (var i = 0; i < 8; i++) {
+            var file = NewTabFixture("many-open-tabs-horizontal-scrolling-" + i + ".xml");
+            files.Add(file);
+            Call("SaveDocument", SelectFile(file));
+        }
+        Layout(1020, 640);
+        _window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+        Layout(1020, 640);
+        var scroll = (ScrollViewer)Tabs.Template.FindName("TabHeaderScroll", Tabs);
+        Check(scroll.ComputedHorizontalScrollBarVisibility == Visibility.Visible, "Many permanent tabs enable horizontal scrolling");
+        var bar = VisualChildren<ScrollBar>(scroll).Single(item => item.Orientation == Orientation.Horizontal);
+        var firstTab = (TabItem)Tabs.ItemContainerGenerator.ContainerFromIndex(0);
+        Check(BoundsIn(firstTab, Tabs).Bottom <= BoundsIn(bar, Tabs).Top + 0.1,
+            "The horizontal scrollbar has its own space below the tab headers");
+        var root = (Visual)_window.Content;
+        Check(BoundsIn(Named<TextBox>("TbSearchInText"), root).Top >= BoundsIn(Tabs, root).Bottom,
+            "Tab scrolling does not overlap the search field");
+        var selectedTab = (TabItem)Tabs.ItemContainerGenerator.ContainerFromItem(Tabs.SelectedItem);
+        var selectedBounds = BoundsIn(selectedTab, Tabs);
+        Check(selectedBounds.Left >= -0.1 && selectedBounds.Right <= Tabs.ActualWidth + 0.1,
+            "The selected tab is scrolled into view");
+        Capture("tabs-overflow.png", true, 1020, 640);
+        foreach (var document in _window.OpenDocuments.Except(originalDocuments).ToList()) Call("CloseDocument", document);
+        foreach (var file in files) _window.ProjectController.Files.Remove(file);
+        Tabs.SelectedItem = originalDocuments[0];
+        Named<TextBox>("TxtSearch").Text = "DIALOG.XML";
+        Layout(1440, 860);
+        Check(scroll.ComputedHorizontalScrollBarVisibility == Visibility.Collapsed, "The scrollbar disappears when the remaining tabs fit");
+    }
+
     private static void SidebarAndZoomTests() {
         Call("SetSidebarPinned", true);
         Layout(1440, 860);
@@ -367,6 +540,7 @@ internal static class SmokeTests {
     }
 
     private static void CloseTests() {
+        var errorsBefore = _errorCount;
         var active = (OpenDocument)Tabs.SelectedItem;
         active.Document.Insert(active.Document.TextLength, "\n<!-- close test -->");
         _confirmation = MessageBoxResult.Cancel;
@@ -379,7 +553,7 @@ internal static class SmokeTests {
         active.SourceFile.FileName = Path.Combine(_root, "nonexistent", "cannot-save.xml");
         _confirmation = MessageBoxResult.Yes;
         Call("CloseDocument", active);
-        Check(_errorCount == 1 && active.IsDirty && _window.OpenDocuments.Contains(active), "Failed save cannot close or mark the tab clean");
+        Check(_errorCount == errorsBefore + 1 && active.IsDirty && _window.OpenDocuments.Contains(active), "Failed save cannot close or mark the tab clean");
         cancel = new CancelEventArgs();
         Call("Window_OnClosing", null, cancel);
         Check(cancel.Cancel, "Failed Save All prevents application exit");
@@ -395,6 +569,44 @@ internal static class SmokeTests {
         Check(Editor.IsReadOnly && !Button("BtnCommit").IsEnabled && Named<StackPanel>("EditorEmpty").Visibility == Visibility.Visible, "Last closed tab resets editor and actions");
     }
 
+    private static void CloseAllTabsTests() {
+        Named<TextBox>("TxtSearch").Text = "";
+        var first = NewTabFixture("close-all-a.xml");
+        var second = NewTabFixture("close-all-b.xml");
+        Call("SaveDocument", SelectFile(first));
+        SelectFile(second);
+        var prompts = _confirmationCount;
+        Click("BtnCloseTabs");
+        Check(_window.OpenDocuments.Count == 0 && _confirmationCount == prompts && !Button("BtnCloseTabs").IsEnabled,
+            "Close Tabs closes all clean tabs without a confirmation prompt");
+        var documentA = SelectFile(first);
+        documentA.Document.Insert(documentA.Document.TextLength, "\n<!-- close all A -->");
+        var documentB = SelectFile(second);
+        documentB.Document.Insert(documentB.Document.TextLength, "\n<!-- close all B -->");
+        _confirmation = MessageBoxResult.Cancel;
+        Click("BtnCloseTabs");
+        Check(_window.OpenDocuments.Count == 2 && documentA.IsDirty && documentB.IsDirty,
+            "Cancelling Close Tabs leaves every tab and edit open");
+        _confirmation = MessageBoxResult.Yes;
+        var originalPath = documentB.SourceFile.FileName;
+        documentB.SourceFile.FileName = Path.Combine(_root, "no-directory", "close-all.xml");
+        Click("BtnCloseTabs");
+        Check(_window.OpenDocuments.Count == 2 && documentB.IsDirty && !documentA.IsDirty,
+            "A failed Save All keeps all tabs open, including successfully saved ones");
+        documentB.SourceFile.FileName = originalPath;
+        Click("BtnCloseTabs");
+        Check(_window.OpenDocuments.Count == 0 && File.ReadAllText(first.FileName).Contains("close all A")
+            && File.ReadAllText(second.FileName).Contains("close all B"), "Close Tabs can save all edits before closing");
+        var beforeA = File.ReadAllText(first.FileName);
+        var beforeB = File.ReadAllText(second.FileName);
+        SelectFile(first).Document.Insert(0, "<!-- discard A -->");
+        SelectFile(second).Document.Insert(0, "<!-- discard B -->");
+        _confirmation = MessageBoxResult.No;
+        Click("BtnCloseTabs");
+        Check(_window.OpenDocuments.Count == 0 && File.ReadAllText(first.FileName) == beforeA && File.ReadAllText(second.FileName) == beforeB,
+            "Close Tabs can discard edits without modifying the saved files");
+    }
+
     private static void ClickRefresh() { Call("RefreshPreview_OnClick", null, new RoutedEventArgs()); }
     private static void WritePng(string path) {
         var visual = new DrawingVisual();
@@ -408,8 +620,9 @@ internal static class SmokeTests {
     private static void Capture(string name, bool dark, int width, int height) {
         Call("ApplyTheme", dark);
         Layout(width, height);
-        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render((Visual)_window.Content);
+        var root = (FrameworkElement)_window.Content;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth), (int)Math.Ceiling(root.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using (var stream = File.Create(Path.Combine(_root, name))) encoder.Save(stream);
