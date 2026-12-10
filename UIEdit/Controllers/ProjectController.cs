@@ -32,20 +32,11 @@ namespace UIEdit.Controllers {
         }
 
         public string GetSourceFileContent(SourceFile currentSourceFile) {
-            var buffer = Encoding.GetEncoding("utf-16LE").GetBytes(File.ReadAllText(currentSourceFile.FileName));
-            using (var ms = new MemoryStream(buffer)) {
-                using (var br = new BinaryReader(ms)) {
-                    var i = 0;
-                    while ((br.ReadInt16() == -257)) {
-                        i += 2;
-                        currentSourceFile.PrefixExists = true;
-                    }
-                    ms.Position -= 2;
-                    if (i > 0)
-                        return SafeXml(Encoding.GetEncoding("utf-16LE").GetString(br.ReadBytes(buffer.Length - i)));
-                }
-            }
-            return SafeXml(Encoding.GetEncoding("utf-16LE").GetString(buffer));
+            var text = File.ReadAllText(currentSourceFile.FileName);
+            var prefixLength = 0;
+            while (prefixLength < text.Length && text[prefixLength] == '\uFEFF') prefixLength++;
+            currentSourceFile.PrefixExists = prefixLength > 0;
+            return SafeXml(text.Substring(prefixLength));
         }
 
         public void SaveSourceFileContent(SourceFile currentSourceFile, string text) {

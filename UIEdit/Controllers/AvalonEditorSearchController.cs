@@ -21,7 +21,6 @@ namespace UIEdit.Controllers {
             FoundPositions.Clear();
             LastFoundPosition = -1;
             SearchString = "";
-            Core.ClearMemory();
         }
 
         public int NextSearch(string searchFragment) {

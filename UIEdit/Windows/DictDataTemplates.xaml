@@ -11,9 +11,9 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition/>
             </Grid.ColumnDefinitions>
-            <Image Source="../Resources/form.png" Width="24" VerticalAlignment="Center" Grid.RowSpan="2"/>
-            <TextBlock Text="{Binding Path=ShortFileName}" Grid.Column="1" Margin="5 0"/>
-            <TextBlock Text="{Binding Path=FilePath}" Foreground="SaddleBrown" Grid.Column="1" Grid.Row="1" Margin="5 0"/>
+            <Image Source="../Resources/form.png" Width="14" VerticalAlignment="Center" Grid.RowSpan="2" Opacity="0.8"/>
+            <TextBlock Text="{Binding Path=ShortFileName}" Grid.Column="1" Margin="7 0" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}"/>
+            <TextBlock Text="{Binding Path=FilePath}" Foreground="{DynamicResource MutedBrush}" FontSize="10" Grid.Column="1" Grid.Row="1" Margin="7 1 0 0" TextTrimming="CharacterEllipsis"/>
         </Grid>
     </DataTemplate>
 </ResourceDictionary>

@@ -15,12 +15,13 @@ namespace UIEdit.Controllers {
         public UIDialog Dialog { get; set; }
 
         public Exception Parse(string text, string path) {
-            var isValid = true;
             try {
-                var tmpFileName = string.Format(@"{0}\tmp.xml", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-                File.WriteAllText(tmpFileName, text);
-                var xmlDoc = new XmlDocument();
-                xmlDoc.Load(tmpFileName);
+                var xmlDoc = new XmlDocument { XmlResolver = null };
+                using (var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings {
+                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null
+                })) {
+                    xmlDoc.Load(reader);
+                }
                 Dialog = new UIDialog {
                                           Name = xmlDoc.DocumentElement.Attributes["Name"].Value
                                       };
@@ -173,7 +174,6 @@ namespace UIEdit.Controllers {
                     }
                 }
 
-                File.Delete(tmpFileName);
             }
             catch (Exception e) {
                 return e;
