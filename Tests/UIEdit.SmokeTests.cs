@@ -30,8 +30,9 @@ internal static class SmokeTests {
     private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [STAThread]
-    private static int Main() {
+    private static int Main(string[] args) {
         try {
+            if (args.Length > 0) Check(IntPtr.Size == (args[0] == "x64" ? 8 : 4), "Process runs as " + args[0]);
             _root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "smoke");
             Directory.CreateDirectory(_root);
             var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -170,8 +171,25 @@ internal static class SmokeTests {
         }
         var nativePng = Path.ChangeExtension(tga, ".png");
         if (File.Exists(nativePng)) File.Delete(nativePng);
-        Core.GetImageSourceFromFileName(tga);
-        Check(File.Exists(nativePng), "Native x86 FreeImage converts a TGA fixture");
+        var native = (BitmapSource)Core.GetImageSourceFromFileName(tga);
+        Check(native.PixelWidth == 2 && native.PixelHeight == 2 && Pixel(native, 0, 0) == Color.FromRgb(40, 80, 120),
+            "Native FreeImage decodes TGA pixels directly");
+        Check(!File.Exists(nativePng), "TGA preview creates no PNG on disk");
+        var frame = (BitmapSource)Core.TrueStretchImage(tga, 64, 64);
+        Check(frame.PixelWidth == 64 && frame.PixelHeight == 64 && !File.Exists(nativePng),
+            "TGA frame is assembled in memory without a PNG file");
+        using (File.Open(tga, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        Check(true, "Native source handle is released after loading and stretching");
+        Check(ReferenceEquals(native, Core.GetImageSourceFromFileName(tga)), "Repeated TGA loads reuse decoded pixels from memory");
+        WritePng(nativePng);
+        var oldPng = File.ReadAllBytes(nativePng);
+        Check(Pixel((BitmapSource)Core.GetImageSourceFromFileName(tga), 0, 0) == Color.FromRgb(40, 80, 120),
+            "Original TGA takes precedence over an existing generated PNG");
+        Check(oldPng.SequenceEqual(File.ReadAllBytes(nativePng)), "Existing PNG files are left untouched");
+        var converter = new PathToImageSourceConverter();
+        var converted = (BitmapSource)converter.Convert(tga, typeof(ImageSource), null, System.Globalization.CultureInfo.InvariantCulture);
+        Check(Pixel(converted, 0, 0) == Color.FromRgb(40, 80, 120), "Image binding converter also reads original TGA pixels");
+        NativeTransparencyTests(surfaces);
         var project = new ProjectController();
         var emptyFile = new SourceFile { FileName = Path.Combine(_root, "empty.xml"), ProjectPath = _root };
         File.WriteAllText(emptyFile.FileName, "", Encoding.Unicode);
@@ -187,7 +205,78 @@ internal static class SmokeTests {
         Core.GetImageSourceFromFileName(Path.Combine(surfaces, "corrupt.png"));
         Core.ImageLoadFailed -= handler;
         Check(failure != null, "Corrupt image reports decoder failure");
-        Check(Core.GetPreviewImagePath("folder.dds\\art.DDS") == "folder.dds\\art.png", "Only the filename extension is converted");
+        Check(Core.GetPreviewImagePath(tga) == tga, "Resolver uses the actual TGA path");
+    }
+
+    private static Color Pixel(BitmapSource source, int x, int y) {
+        if (source.Format != PixelFormats.Bgra32) source = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        var pixel = new byte[4];
+        source.CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+        return Color.FromArgb(pixel[3], pixel[2], pixel[1], pixel[0]);
+    }
+
+    private static void WriteTga(string path, byte[] pixels, bool rle) {
+        using (var writer = new BinaryWriter(File.Create(path))) {
+            writer.Write(new byte[] { 0, 0, (byte)(rle ? 10 : 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 40 });
+            if (rle) writer.Write((byte)3); // Four pixels in a raw packet within an RLE TGA.
+            writer.Write(pixels);
+        }
+    }
+
+    private static void NativeTransparencyTests(string surfaces) {
+        var path = Path.Combine(surfaces, "alpha.tga");
+        var pixels = new byte[] { 0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 64, 123, 234, 12, 0 };
+        WriteTga(path, pixels, false);
+        var original = (BitmapSource)Core.GetImageSourceFromFileName(path);
+        Check(Pixel(original, 0, 0) == Colors.Red && Pixel(original, 0, 1) == Color.FromArgb(64, 0, 0, 255),
+            "TGA orientation and color channels are preserved");
+        Check(Pixel(original, 1, 0).A == 128 && Pixel(original, 1, 1).A == 0, "TGA transparency and partial alpha are preserved");
+        var frame = (BitmapSource)Core.TrueStretchImage(path, 32, 32);
+        Check(Pixel(frame, 0, 0) == Colors.Red && Pixel(frame, 0, 31).A == 64, "Frame assembly preserves native image corners and alpha");
+        var rle = Path.Combine(surfaces, "compressed.tga");
+        WriteTga(rle, pixels, true);
+        var compressed = (BitmapSource)Core.GetImageSourceFromFileName(rle);
+        Check(Pixel(compressed, 0, 0) == Colors.Red && Pixel(compressed, 1, 0).A == 128, "RLE TGA decodes in memory");
+        Check(!File.Exists(Path.ChangeExtension(path, ".png")) && !File.Exists(Path.ChangeExtension(rle, ".png")),
+            "Alpha and RLE previews do not leave converted files");
+
+        var stamp = File.GetLastWriteTimeUtc(path);
+        pixels[0] = pixels[1] = pixels[2] = 255;
+        WriteTga(path, pixels, false);
+        File.SetLastWriteTimeUtc(path, stamp.AddSeconds(2));
+        var updated = (BitmapSource)Core.GetImageSourceFromFileName(path);
+        Check(!ReferenceEquals(original, updated) && Pixel(updated, 0, 0) == Colors.White,
+            "Cache notices source modification timestamps");
+        stamp = File.GetLastWriteTimeUtc(path);
+        pixels[0] = pixels[1] = 0;
+        WriteTga(path, pixels, false);
+        File.SetLastWriteTimeUtc(path, stamp);
+        ClickRefresh();
+        Check(Pixel((BitmapSource)Core.GetImageSourceFromFileName(path), 0, 0) == Colors.Red,
+            "Verify Again clears cache even when timestamp and file size stay the same");
+
+        var dds = Path.Combine(surfaces, "compressed.dds");
+        using (var writer = new BinaryWriter(File.Create(dds))) {
+            writer.Write(0x20534444u); writer.Write(124u); writer.Write(0x81007u);
+            writer.Write(4u); writer.Write(4u); writer.Write(8u); writer.Write(0u); writer.Write(0u);
+            for (var i = 0; i < 11; i++) writer.Write(0u);
+            writer.Write(32u); writer.Write(4u); writer.Write(0x31545844u); // DXT1
+            for (var i = 0; i < 5; i++) writer.Write(0u);
+            writer.Write(0x1000u);
+            for (var i = 0; i < 4; i++) writer.Write(0u);
+            writer.Write((ushort)0xF800); writer.Write((ushort)0x07E0); writer.Write(0u);
+        }
+        var ddsImage = (BitmapSource)Core.GetImageSourceFromFileName(dds);
+        Check(ddsImage.PixelWidth == 4 && ddsImage.PixelHeight == 4 && Pixel(ddsImage, 0, 0) == Colors.Red
+            && !File.Exists(Path.ChangeExtension(dds, ".png")), "DXT1 DDS also renders without a PNG on disk");
+        var broken = Path.Combine(surfaces, "broken.tga");
+        File.WriteAllText(broken, "invalid texture");
+        string errorMessage = null;
+        Action<string, string> handler = delegate(string file, string message) { errorMessage = message; };
+        Core.ImageLoadFailed += handler;
+        try { Core.GetImageSourceFromFileName(broken); Core.TrueStretchImage(broken, 32, 32); }
+        finally { Core.ImageLoadFailed -= handler; }
+        Check(errorMessage != null && !File.Exists(Path.ChangeExtension(broken, ".png")), "Invalid TGA reports errors without writing files");
     }
 
     private static void EditingTests() {

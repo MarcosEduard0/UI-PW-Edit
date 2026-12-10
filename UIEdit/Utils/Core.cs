@@ -1,10 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using FreeImageAPI;
@@ -22,46 +24,137 @@ namespace UIEdit.Utils {
 
         public static event Action<string, string> ImageLoadFailed;
 
+        private const long ImageCacheLimit = 64L * 1024 * 1024;
+        private const int ImageCacheCountLimit = 256;
+        private static readonly object ImageCacheLock = new object();
+        private static readonly Dictionary<string, CachedImage> ImageCache = new Dictionary<string, CachedImage>(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<string> ImageCacheOrder = new LinkedList<string>();
+        private static long _imageCacheBytes;
+
+        private sealed class CachedImage {
+            public BitmapSource Source;
+            public long Length;
+            public DateTime LastWriteTimeUtc;
+            public long Bytes;
+            public LinkedListNode<string> Node;
+        }
+
+        public static void ClearImageCache() {
+            lock (ImageCacheLock) {
+                ImageCache.Clear();
+                ImageCacheOrder.Clear();
+                _imageCacheBytes = 0;
+            }
+        }
+
+        private static void RemoveCachedImage(string path) {
+            var entry = ImageCache[path];
+            _imageCacheBytes -= entry.Bytes;
+            ImageCacheOrder.Remove(entry.Node);
+            ImageCache.Remove(path);
+        }
+
+        private static BitmapSource FindCachedImage(FileInfo file) {
+            lock (ImageCacheLock) {
+                CachedImage entry;
+                if (!ImageCache.TryGetValue(file.FullName, out entry)) return null;
+                if (entry.Length != file.Length || entry.LastWriteTimeUtc != file.LastWriteTimeUtc) {
+                    RemoveCachedImage(file.FullName);
+                    return null;
+                }
+                ImageCacheOrder.Remove(entry.Node);
+                ImageCacheOrder.AddLast(entry.Node);
+                return entry.Source;
+            }
+        }
+
+        private static void CacheImage(FileInfo file, BitmapSource source) {
+            var bytes = (long)source.PixelWidth * source.PixelHeight * 4;
+            if (bytes > ImageCacheLimit) return;
+            lock (ImageCacheLock) {
+                if (ImageCache.ContainsKey(file.FullName)) RemoveCachedImage(file.FullName);
+                while (ImageCache.Count >= ImageCacheCountLimit || _imageCacheBytes + bytes > ImageCacheLimit)
+                    RemoveCachedImage(ImageCacheOrder.First.Value);
+                ImageCache.Add(file.FullName, new CachedImage { Source = source, Length = file.Length,
+                    LastWriteTimeUtc = file.LastWriteTimeUtc, Bytes = bytes, Node = ImageCacheOrder.AddLast(file.FullName) });
+                _imageCacheBytes += bytes;
+            }
+        }
+
         public static string GetPreviewImagePath(string fileName) {
+            if (File.Exists(fileName)) return fileName;
             var extension = Path.GetExtension(fileName);
-            return string.Equals(extension, ".dds", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(extension, ".tga", StringComparison.OrdinalIgnoreCase)
-                ? Path.ChangeExtension(fileName, ".png") : fileName;
+            if (string.Equals(extension, ".dds", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(extension, ".tga", StringComparison.OrdinalIgnoreCase)) {
+                var fallback = Path.ChangeExtension(fileName, ".png");
+                if (File.Exists(fallback)) return fallback;
+            }
+            return fileName;
         }
 
         public static ImageSource GetImageSourceFromFileName(string fileName) {
             if (string.IsNullOrEmpty(fileName)) return new BitmapImage();
+            return LoadImage(fileName) ?? ErrorImage();
+        }
+
+        private static BitmapSource LoadImage(string fileName) {
             try {
-                var pngFileName = GetPreviewImagePath(fileName);
-                if (!File.Exists(pngFileName) && File.Exists(fileName)) {
-                    using (var stream = File.OpenRead(fileName)) {
-                        var image = FreeImage.LoadFromStream(stream);
-                        if (image.IsNull) throw new IOException("Formato de imagem inválido ou não suportado.");
-                        try {
-                            if (!FreeImage.Save(FREE_IMAGE_FORMAT.FIF_PNG, image, pngFileName, FREE_IMAGE_SAVE_FLAGS.PNG_Z_NO_COMPRESSION))
-                                throw new IOException("Não foi possível criar a imagem PNG para a prévia.");
-                        } finally {
-                            FreeImage.Unload(image);
-                        }
+                var path = Path.GetFullPath(GetPreviewImagePath(fileName));
+                var file = new FileInfo(path);
+                if (!file.Exists) throw new FileNotFoundException("Imagem não encontrada.", fileName);
+                var cached = FindCachedImage(file);
+                if (cached != null) return cached;
+                BitmapSource source;
+                var extension = file.Extension;
+                using (var stream = File.OpenRead(path)) {
+                    if (string.Equals(extension, ".tga", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".dds", StringComparison.OrdinalIgnoreCase)) {
+                        source = DecodeNativeImage(stream);
+                    } else {
+                        var image = new BitmapImage();
+                        image.BeginInit();
+                        image.CacheOption = BitmapCacheOption.OnLoad;
+                        image.StreamSource = stream;
+                        image.EndInit();
+                        image.Freeze();
+                        source = image;
                     }
                 }
-                if (File.Exists(pngFileName)) {
-                    var img = new BitmapImage();
-                    using (var stream = File.OpenRead(pngFileName)) {
-                        img.BeginInit();
-                        img.CacheOption = BitmapCacheOption.OnLoad;
-                        img.StreamSource = stream;
-                        img.EndInit();
-                        img.Freeze();
-                    }
-                    return img;
-                }
-                var missingHandler = ImageLoadFailed;
-                if (missingHandler != null) missingHandler(fileName, "Imagem não encontrada.");
+                CacheImage(file, source);
+                return source;
             } catch (Exception error) {
                 var failureHandler = ImageLoadFailed;
                 if (failureHandler != null) failureHandler(fileName, "Não foi possível carregar a imagem: " + error.Message);
+                return null;
             }
+        }
+
+        private static BitmapSource DecodeNativeImage(Stream stream) {
+            var image = FreeImage.LoadFromStream(stream);
+            if (image.IsNull) throw new IOException("Formato de imagem inválido ou não suportado.");
+            try {
+                if (FreeImage.GetBPP(image) != 32) {
+                    var converted = FreeImage.ConvertTo32Bits(image);
+                    if (converted.IsNull) throw new IOException("Não foi possível decodificar os pixels da imagem.");
+                    FreeImage.Unload(image);
+                    image = converted;
+                }
+                var width = checked((int)FreeImage.GetWidth(image));
+                var height = checked((int)FreeImage.GetHeight(image));
+                var stride = checked((int)FreeImage.GetPitch(image));
+                var pixels = new byte[checked(stride * height)];
+                // FreeImage scanlines are bottom-up; WPF expects the first row at the top.
+                for (var y = 0; y < height; y++)
+                    Marshal.Copy(FreeImage.GetScanLine(image, height - y - 1), pixels, y * stride, stride);
+                var source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+                source.Freeze();
+                return source;
+            } finally {
+                FreeImage.Unload(image);
+            }
+        }
+
+        private static BitmapSource ErrorImage() {
             using (var memory = new MemoryStream()) {
                 Properties.Resources.errorpic.Save(memory, ImageFormat.Png);
                 memory.Position = 0;
@@ -70,6 +163,7 @@ namespace UIEdit.Utils {
                 bitmapImage.StreamSource = memory;
                 bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
                 bitmapImage.EndInit();
+                bitmapImage.Freeze();
                 return bitmapImage;
             }
         }
@@ -77,11 +171,10 @@ namespace UIEdit.Utils {
         public static ImageSource TrueStretchImage(string fileName, double targetWidth, double targetHeight) {
             if (string.IsNullOrEmpty(fileName)) return new BitmapImage();
             if (targetWidth == 0 || targetHeight == 0) return new BitmapImage();
-            var loadedImage = GetImageSourceFromFileName(fileName);
-            var pngFileName = GetPreviewImagePath(fileName);
-            if (!File.Exists(pngFileName)) return loadedImage;
+            var loadedImage = LoadImage(fileName);
+            if (loadedImage == null) return ErrorImage();
             var targetImage = new BitmapImage();
-            using (var sourceImage = Image.FromFile(pngFileName))
+            using (var sourceImage = ToDrawingBitmap(loadedImage))
             using (var img = new Bitmap((int) targetWidth, (int) targetHeight)) {
                 using (var g = Graphics.FromImage(img)) {
                     var topLeftAngle = new Rectangle(0, 0, sourceImage.Width / 2, sourceImage.Height / 2 + 1);
@@ -164,6 +257,22 @@ namespace UIEdit.Utils {
                     ms.Close();
                 }
                 return targetImage;
+            }
+        }
+
+        private static Bitmap ToDrawingBitmap(BitmapSource source) {
+            if (source.Format != PixelFormats.Bgra32)
+                source = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            var bitmap = new Bitmap(source.PixelWidth, source.PixelHeight, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try {
+                var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                    ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try { source.CopyPixels(Int32Rect.Empty, data.Scan0, checked(data.Stride * bitmap.Height), data.Stride); }
+                finally { bitmap.UnlockBits(data); }
+                return bitmap;
+            } catch {
+                bitmap.Dispose();
+                throw;
             }
         }
 
