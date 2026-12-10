@@ -13,6 +13,7 @@ Editor WPF de janelas e objetos de interface do Perfect World. Requer Windows e 
 - **Salvar / Cancelar:** ficam sempre no topo e são habilitados quando a aba atual tiver alterações. Cancelar restaura a última versão salva nesta sessão. Salvar todos grava as abas alteradas nos respectivos arquivos.
 - **Fechar:** use o `×` da aba ou Fechar aba. Arquivos alterados pedem confirmação antes de fechar; o mesmo vale ao sair do aplicativo. Uma falha de salvamento mantém a edição aberta.
 - **Zoom:** use `−`, `+`, `1:1`, Ajustar ou `Ctrl` + roda do mouse. A escala vai de 10% a 400%, com barras de rolagem. O zoom altera apenas a visualização.
+- **Textos (`LABEL`):** dimensões omitidas usam tamanho automático conforme o conteúdo e a fonte. Valores explícitos de `Width` e `Height` são respeitados; uma largura definida com altura omitida permite ajustar a altura às linhas do texto. Esse cálculo é exclusivo da prévia e não acrescenta atributos ao XML.
 - **Console / Erros:** mostra problemas do XML e imagens ausentes, com arquivo, objeto, linha e caminho resolvido. Um duplo clique leva à linha. Após corrigir/copiar uma imagem, use Verificar novamente. A verificação considera também imagens de hover/pressionado e aceita os PNGs alternativos de arquivos TGA/DDS.
 
 Os controles já suportados pelo renderizador original continuam sendo usados na prévia; ela não executa a interface dentro do jogo.

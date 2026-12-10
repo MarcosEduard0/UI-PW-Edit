@@ -1,4 +1,12 @@
 Thumbs.db
+Desktop.ini
+
+# Estado local do Visual Studio e arquivos temporarios
+.vs/
+*.userosscache
+*.sln.ide
+*.tmp
+*.temp
 *.obj
 *.exe
 *.pdb
@@ -21,9 +29,13 @@ Thumbs.db
 [Dd]ebug*/
 *.lib
 *.sbr
-obj/
+[Oo]bj/
+[Aa]rtifacts/
 [Rr]elease*/
 _ReSharper*/
 [Tt]est[Rr]esult*
+coverage/
+*.coverage
+*.coveragexml
 *.vssscc
 $tf*/
